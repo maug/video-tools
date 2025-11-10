@@ -15,6 +15,7 @@ from googleapiclient.http import MediaFileUpload
 from tqdm import tqdm
 
 from modules.rate_limiter import TokenBucket
+from modules.credentials import CredentialsManager
 
 
 class ThrottledMediaFileUpload(MediaFileUpload):
@@ -66,20 +67,31 @@ class YouTubeUploader:
     API_VERSION = 'v3'
 
     def __init__(self, credentials_path: str, token_path: str = 'token.json',
-                 rate_limit_mb: Optional[float] = None):
+                 rate_limit_mb: Optional[float] = None,
+                 use_1password: bool = False,
+                 onepassword_item: Optional[str] = None):
         """
         Initialize YouTube uploader.
 
         Args:
-            credentials_path: Path to client_secrets.json
+            credentials_path: Path to client_secrets.json (fallback if not using 1Password)
             token_path: Path to store OAuth token
             rate_limit_mb: Rate limit in MB/s (None for unlimited)
+            use_1password: Whether to fetch credentials from 1Password
+            onepassword_item: Name of 1Password item (uses default if not specified)
         """
         self.credentials_path = credentials_path
         self.token_path = token_path
         self.rate_limit_mb = rate_limit_mb
         self.throttler = TokenBucket(rate_limit_mb) if rate_limit_mb else None
         self.youtube = None
+
+        # Initialize credentials manager
+        self.credentials_manager = CredentialsManager(
+            use_1password=use_1password,
+            onepassword_item=onepassword_item,
+            local_credentials_path=credentials_path
+        )
 
     def authenticate(self):
         """Authenticate with YouTube API using OAuth 2.0."""
@@ -102,10 +114,17 @@ class YouTubeUploader:
                     creds = None
 
             if not creds:
-                # Start OAuth flow
-                flow = InstalledAppFlow.from_client_secrets_file(
-                    self.credentials_path, self.SCOPES)
-                creds = flow.run_local_server(port=0)
+                # Get credentials path (from 1Password or local file)
+                actual_credentials_path = self.credentials_manager.get_credentials_path()
+
+                try:
+                    # Start OAuth flow
+                    flow = InstalledAppFlow.from_client_secrets_file(
+                        actual_credentials_path, self.SCOPES)
+                    creds = flow.run_local_server(port=0)
+                finally:
+                    # Clean up temporary file if using 1Password
+                    self.credentials_manager.cleanup()
 
             # Save credentials
             with open(self.token_path, 'w') as token:

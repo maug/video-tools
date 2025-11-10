@@ -108,19 +108,73 @@ uv pip install -e .
 
 ## Setup
 
-### 1. Create Google Cloud Project and OAuth Credentials
+### Option 1: Using 1Password (Recommended for Security)
 
-#### Step 1: Create Google Cloud Project
+If you use 1Password, you can securely store your OAuth credentials and fetch them at runtime without keeping sensitive files in your project directory.
+
+#### Prerequisites
+1. Install 1Password CLI:
+   ```bash
+   brew install 1password-cli
+   ```
+
+2. Sign in to 1Password CLI:
+   ```bash
+   op signin
+   ```
+
+#### Store Credentials in 1Password
+
+1. First, create your OAuth credentials following the steps in "Option 2" below
+2. Once you have the `client_secrets.json` content, store it in 1Password:
+   - Open 1Password
+   - Create a new **Secure Note** in your Private vault
+   - Name it: `youtube-uploader-oauth-client-secret`
+   - Paste the entire contents of `client_secrets.json` into the note
+   - Save the item
+
+#### Usage with 1Password
+
+Simply add the `--use-1password` flag when running the uploader:
+
+```bash
+# Upload with 1Password credentials
+python youtube_uploader.py upload --use-1password
+
+# With rate limiting
+python youtube_uploader.py upload --use-1password --rate-limit 1.0
+
+# Use a custom 1Password item name
+python youtube_uploader.py upload --use-1password --onepassword-item "my-custom-item-name"
+```
+
+The script will:
+1. Fetch credentials from 1Password at runtime
+2. Store them in a temporary file with restricted permissions (0600)
+3. Clean up the temporary file after authentication
+4. Save the OAuth token to `token.json` for future use (only needs 1Password on first run)
+
+**Benefits:**
+- Credentials never stored in project directory
+- No risk of accidentally committing secrets
+- Automatic fallback to local file if 1Password unavailable
+- OAuth token persists, so 1Password only needed on first run or token refresh
+
+### Option 2: Local Credentials File (Traditional Method)
+
+#### 1. Create Google Cloud Project and OAuth Credentials
+
+##### Step 1: Create Google Cloud Project
 1. Go to [Google Cloud Console](https://console.cloud.google.com/)
 2. Create a new project or select an existing one
 3. Note your project name
 
-#### Step 2: Enable YouTube Data API v3
+##### Step 2: Enable YouTube Data API v3
 1. In the Cloud Console, go to **APIs & Services** > **Library**
 2. Search for "YouTube Data API v3"
 3. Click **Enable**
 
-#### Step 3: Create OAuth 2.0 Credentials
+##### Step 3: Create OAuth 2.0 Credentials
 1. Go to **APIs & Services** > **Credentials**
 2. Click **+ CREATE CREDENTIALS** > **OAuth client ID**
 3. If prompted, configure the OAuth consent screen:
@@ -137,7 +191,7 @@ uv pip install -e .
 8. Download the credentials JSON file
 9. Save it as `client_secrets.json` in the project directory
 
-### 2. First Run - Authentication
+#### 2. First Run - Authentication
 On first run, the script will:
 1. Open your default web browser
 2. Ask you to log in to your Google account
@@ -244,18 +298,25 @@ Total: 4 | Completed: 1 | Pending: 1 | Uploading: 1 | Failed: 1
 
 ### Upload Command
 ```
---rate-limit RATE    Upload rate limit in MB/s (optional)
-                     Supports fractions like 0.2 for 200 KB/s
-                     If not specified, uploads at maximum speed
+--rate-limit RATE       Upload rate limit in MB/s (optional)
+                        Supports fractions like 0.2 for 200 KB/s
+                        If not specified, uploads at maximum speed
 
---directory DIR      Directory containing MP4 files
-                     Default: current directory
+--directory DIR         Directory containing MP4 files
+                        Default: current directory
 
---credentials FILE   Path to OAuth credentials JSON
-                     Default: client_secrets.json
+--credentials FILE      Path to OAuth credentials JSON
+                        Default: client_secrets.json
+                        (ignored if --use-1password is specified)
 
---database FILE      Path to SQLite database for tracking
-                     Default: upload_state.db
+--database FILE         Path to SQLite database for tracking
+                        Default: upload_state.db
+
+--use-1password         Fetch OAuth credentials from 1Password
+                        instead of local file
+
+--onepassword-item NAME Name of 1Password item containing credentials
+                        Default: youtube-uploader-oauth-client-secret
 ```
 
 ### List Command
@@ -341,7 +402,27 @@ Videos can have these statuses in the database:
 
 ## Examples
 
-### Example 1: First Upload (Maximum Speed)
+### Example 1: First Upload with 1Password (Maximum Speed)
+```bash
+$ python youtube_uploader.py upload --use-1password
+
+============================================================
+YouTube Uploader for DJI Drone Videos
+============================================================
+Directory: .
+Rate limit: Unlimited (maximum speed)
+Database: upload_state.db
+============================================================
+
+Authenticating with YouTube...
+✓ Credentials fetched from 1Password (item: youtube-uploader-oauth-client-secret)
+[Browser opens for OAuth authentication]
+✓ Authentication successful
+
+[... continues with normal upload ...]
+```
+
+### Example 2: First Upload (Maximum Speed, Local Credentials)
 ```bash
 $ python youtube_uploader.py upload
 
@@ -395,7 +476,7 @@ Uploading DJI_20240413_123456_001_D.MP4: 100%|████████| 1.23GB/1
 [... continues with remaining videos ...]
 ```
 
-### Example 2: Graceful Shutdown (Single Ctrl+C)
+### Example 3: Graceful Shutdown (Single Ctrl+C)
 ```bash
 $ python youtube_uploader.py upload --rate-limit 1.0
 
@@ -423,7 +504,7 @@ The current upload was finished before stopping.
 Run the script again to continue with remaining videos.
 ```
 
-### Example 3: Force Quit (Double Ctrl+C)
+### Example 4: Force Quit (Double Ctrl+C)
 ```bash
 $ python youtube_uploader.py upload --rate-limit 1.0
 
@@ -446,7 +527,7 @@ Resuming upload from 594,542,592 bytes...
 Uploading: 100%|████████████████████| 1.23GB/1.23GB [10:33<00:00, 1.00MB/s]
 ```
 
-### Example 4: List Videos
+### Example 5: List Videos
 ```bash
 $ python youtube_uploader.py list
 
@@ -523,6 +604,10 @@ The script will create a fresh database on next run.
 - OAuth token is stored locally in `token.json`
 - Never commit `client_secrets.json` or `token.json` to version control
 - The `.gitignore` file excludes these files automatically
+- **Recommended**: Use `--use-1password` to fetch credentials from 1Password for enhanced security
+  - Credentials never stored in project directory
+  - Temporary files use restricted permissions (0600)
+  - Automatic cleanup after authentication
 
 ## Limitations
 

@@ -28,7 +28,8 @@ class UploadManager:
     """Manages the upload process for multiple videos."""
 
     def __init__(self, directory: str, credentials_path: str, rate_limit_mb: float,
-                 db_path: str = 'upload_state.db'):
+                 db_path: str = 'upload_state.db', use_1password: bool = False,
+                 onepassword_item: str = None):
         """
         Initialize upload manager.
 
@@ -37,6 +38,8 @@ class UploadManager:
             credentials_path: Path to YouTube OAuth credentials
             rate_limit_mb: Upload rate limit in MB/s
             db_path: Path to SQLite database
+            use_1password: Whether to fetch credentials from 1Password
+            onepassword_item: Name of 1Password item (uses default if not specified)
         """
         self.directory = directory
         self.credentials_path = credentials_path
@@ -44,7 +47,12 @@ class UploadManager:
         self.db_path = db_path
 
         self.db = UploadDatabase(db_path)
-        self.uploader = YouTubeUploader(credentials_path, rate_limit_mb=rate_limit_mb)
+        self.uploader = YouTubeUploader(
+            credentials_path,
+            rate_limit_mb=rate_limit_mb,
+            use_1password=use_1password,
+            onepassword_item=onepassword_item
+        )
         self.geocoder = ReverseGeocoder()
         self.metadata_extractor = MetadataExtractor()
 
@@ -373,13 +381,15 @@ def upload_videos(args):
         print(f"Error: Directory not found: {args.directory}")
         sys.exit(1)
 
-    if not os.path.exists(args.credentials):
+    if not args.use_1password and not os.path.exists(args.credentials):
         print(f"Error: Credentials file not found: {args.credentials}")
-        print("\nPlease create OAuth credentials:")
-        print("1. Go to https://console.cloud.google.com/")
-        print("2. Create a project and enable YouTube Data API v3")
-        print("3. Create OAuth 2.0 credentials (Desktop app)")
-        print("4. Download as client_secrets.json")
+        print("\nPlease either:")
+        print("1. Use --use-1password to fetch credentials from 1Password")
+        print("2. Or create OAuth credentials file:")
+        print("   a. Go to https://console.cloud.google.com/")
+        print("   b. Create a project and enable YouTube Data API v3")
+        print("   c. Create OAuth 2.0 credentials (Desktop app)")
+        print("   d. Download as client_secrets.json")
         sys.exit(1)
 
     if args.rate_limit is not None and args.rate_limit <= 0:
@@ -391,7 +401,9 @@ def upload_videos(args):
         directory=args.directory,
         credentials_path=args.credentials,
         rate_limit_mb=args.rate_limit,
-        db_path=args.database
+        db_path=args.database,
+        use_1password=args.use_1password,
+        onepassword_item=args.onepassword_item
     )
 
     try:
@@ -470,6 +482,21 @@ Examples:
         type=str,
         default='upload_state.db',
         help='Path to SQLite database (default: upload_state.db)'
+    )
+
+    upload_parser.add_argument(
+        '--use-1password',
+        action='store_true',
+        help='Fetch OAuth credentials from 1Password instead of local file'
+    )
+
+    upload_parser.add_argument(
+        '--onepassword-item',
+        '--1password-item',
+        type=str,
+        default=None,
+        dest='onepassword_item',
+        help='Name of 1Password item containing credentials (default: youtube-uploader-oauth-client-secret)'
     )
 
     # List command
