@@ -276,54 +276,70 @@ class UploadManager:
             print("\nNote: Upload was interrupted. Run the script again to continue.")
 
 
-def main():
-    """Main entry point."""
-    parser = argparse.ArgumentParser(
-        description='Upload DJI drone videos to YouTube with rate limiting and metadata',
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-Examples:
-  # Upload videos from current directory at 1 MB/s
-  %(prog)s --rate-limit 1.0
+def list_videos(args):
+    """List all videos with their upload status."""
+    # Initialize database
+    db = UploadDatabase(args.database)
 
-  # Upload from specific directory at 0.5 MB/s
-  %(prog)s --directory /path/to/videos --rate-limit 0.5
+    # Get all uploads
+    uploads = db.get_all_uploads()
 
-  # Use custom credentials file
-  %(prog)s --rate-limit 1.0 --credentials /path/to/client_secrets.json
-        """
-    )
+    if not uploads:
+        print("No videos found in database.")
+        print(f"\nRun 'upload' command to scan and register videos from {args.directory}")
+        return
 
-    parser.add_argument(
-        '--rate-limit',
-        type=float,
-        required=True,
-        help='Upload rate limit in MB/s (e.g., 1.0, 0.5, 0.2)'
-    )
+    # Print header
+    print("\n" + "="*100)
+    print("Video Upload Status")
+    print("="*100)
+    print(f"{'Filename':<50} {'Status':<12} {'Progress':<15} {'YouTube ID':<20}")
+    print("-"*100)
 
-    parser.add_argument(
-        '--directory',
-        type=str,
-        default='.',
-        help='Directory containing MP4 files (default: current directory)'
-    )
+    # Print each video
+    for upload in uploads:
+        filename = Path(upload['file_path']).name
+        status = upload['status']
 
-    parser.add_argument(
-        '--credentials',
-        type=str,
-        default='client_secrets.json',
-        help='Path to YouTube OAuth credentials file (default: client_secrets.json)'
-    )
+        # Format filename (truncate if too long)
+        if len(filename) > 47:
+            filename = filename[:44] + "..."
 
-    parser.add_argument(
-        '--database',
-        type=str,
-        default='upload_state.db',
-        help='Path to SQLite database (default: upload_state.db)'
-    )
+        # Format progress
+        if upload['bytes_uploaded'] and upload['file_size']:
+            progress_pct = (upload['bytes_uploaded'] / upload['file_size']) * 100
+            progress = f"{progress_pct:.1f}%"
+        else:
+            progress = "-"
 
-    args = parser.parse_args()
+        # Format YouTube ID
+        video_id = upload['youtube_video_id'] or "-"
 
+        # Color coding for status
+        status_display = status.upper()
+        if status == 'completed':
+            status_display = f"✓ {status_display}"
+        elif status == 'failed':
+            status_display = f"✗ {status_display}"
+        elif status == 'uploading':
+            status_display = f"⟳ {status_display}"
+
+        print(f"{filename:<50} {status_display:<12} {progress:<15} {video_id:<20}")
+
+    print("-"*100)
+
+    # Print statistics
+    stats = db.get_stats()
+    print(f"\nTotal: {len(uploads)} | Completed: {stats['completed']} | "
+          f"Pending: {stats['pending']} | Uploading: {stats['uploading']} | "
+          f"Failed: {stats['failed']}")
+    print("="*100 + "\n")
+
+    db.close()
+
+
+def upload_videos(args):
+    """Upload videos to YouTube."""
     # Validate arguments
     if not os.path.exists(args.directory):
         print(f"Error: Directory not found: {args.directory}")
@@ -357,6 +373,105 @@ Examples:
         import traceback
         traceback.print_exc()
         sys.exit(1)
+
+
+def main():
+    """Main entry point."""
+    parser = argparse.ArgumentParser(
+        description='Upload DJI drone videos to YouTube with rate limiting and metadata',
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Commands:
+  upload    Upload videos to YouTube
+  list      List all videos with their upload status
+
+Examples:
+  # Upload videos from current directory at 1 MB/s
+  %(prog)s upload --rate-limit 1.0
+
+  # Upload from specific directory at 0.5 MB/s
+  %(prog)s upload --directory /path/to/videos --rate-limit 0.5
+
+  # List all videos and their status
+  %(prog)s list
+
+  # List videos from specific directory
+  %(prog)s list --directory /path/to/videos
+        """
+    )
+
+    # Add subparsers for commands
+    subparsers = parser.add_subparsers(dest='command', help='Command to execute')
+
+    # Upload command
+    upload_parser = subparsers.add_parser(
+        'upload',
+        help='Upload videos to YouTube',
+        formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+
+    upload_parser.add_argument(
+        '--rate-limit',
+        type=float,
+        required=True,
+        help='Upload rate limit in MB/s (e.g., 1.0, 0.5, 0.2)'
+    )
+
+    upload_parser.add_argument(
+        '--directory',
+        type=str,
+        default='.',
+        help='Directory containing MP4 files (default: current directory)'
+    )
+
+    upload_parser.add_argument(
+        '--credentials',
+        type=str,
+        default='client_secrets.json',
+        help='Path to YouTube OAuth credentials file (default: client_secrets.json)'
+    )
+
+    upload_parser.add_argument(
+        '--database',
+        type=str,
+        default='upload_state.db',
+        help='Path to SQLite database (default: upload_state.db)'
+    )
+
+    # List command
+    list_parser = subparsers.add_parser(
+        'list',
+        help='List all videos with their upload status',
+        formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+
+    list_parser.add_argument(
+        '--directory',
+        type=str,
+        default='.',
+        help='Directory containing MP4 files (default: current directory)'
+    )
+
+    list_parser.add_argument(
+        '--database',
+        type=str,
+        default='upload_state.db',
+        help='Path to SQLite database (default: upload_state.db)'
+    )
+
+    # Parse arguments
+    args = parser.parse_args()
+
+    # If no command specified, show help
+    if not args.command:
+        parser.print_help()
+        sys.exit(0)
+
+    # Execute command
+    if args.command == 'upload':
+        upload_videos(args)
+    elif args.command == 'list':
+        list_videos(args)
 
 
 if __name__ == '__main__':

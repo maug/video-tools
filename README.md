@@ -24,7 +24,7 @@ uv pip install -e .
 # Download client_secrets.json from Google Cloud Console
 
 # 4. Run the uploader
-python youtube_uploader.py --rate-limit 1.0
+python youtube_uploader.py upload --rate-limit 1.0
 ```
 
 ## Features
@@ -142,50 +142,93 @@ The token is saved locally and the script won't ask for authentication again unl
 
 ## Usage
 
-### Basic Usage
+The script has two commands: `upload` and `list`.
+
+### Show Help
+Display usage information:
+```bash
+python youtube_uploader.py
+# or
+python youtube_uploader.py --help
+```
+
+### Upload Command
+
 Upload all MP4 files from current directory:
 ```bash
 # Make sure virtual environment is activated
 source .venv/bin/activate
 
-python youtube_uploader.py --rate-limit 1.0
+python youtube_uploader.py upload --rate-limit 1.0
 ```
 
-### Specify Directory
 Upload from a specific directory:
 ```bash
-python youtube_uploader.py --rate-limit 0.5 --directory /path/to/videos
+python youtube_uploader.py upload --rate-limit 0.5 --directory /path/to/videos
 ```
 
-### Custom Credentials Path
-Use credentials from a different location:
+Use custom credentials:
 ```bash
-python youtube_uploader.py --rate-limit 1.0 --credentials /path/to/client_secrets.json
+python youtube_uploader.py upload --rate-limit 1.0 --credentials /path/to/client_secrets.json
 ```
 
-### Custom Database Path
-Store upload state in a different location:
+Custom database path:
 ```bash
-python youtube_uploader.py --rate-limit 1.0 --database /path/to/upload_state.db
+python youtube_uploader.py upload --rate-limit 1.0 --database /path/to/upload_state.db
 ```
 
-### Rate Limit Examples
+**Rate limit examples:**
 ```bash
 # Fast: 2 MB/s
-python youtube_uploader.py --rate-limit 2.0
+python youtube_uploader.py upload --rate-limit 2.0
 
 # Medium: 1 MB/s
-python youtube_uploader.py --rate-limit 1.0
+python youtube_uploader.py upload --rate-limit 1.0
 
 # Slow: 0.5 MB/s (500 KB/s)
-python youtube_uploader.py --rate-limit 0.5
+python youtube_uploader.py upload --rate-limit 0.5
 
 # Very slow: 0.2 MB/s (200 KB/s)
-python youtube_uploader.py --rate-limit 0.2
+python youtube_uploader.py upload --rate-limit 0.2
+```
+
+### List Command
+
+List all videos and their upload status:
+```bash
+python youtube_uploader.py list
+```
+
+List videos from a specific directory:
+```bash
+python youtube_uploader.py list --directory /path/to/videos
+```
+
+List with custom database:
+```bash
+python youtube_uploader.py list --database /path/to/upload_state.db
+```
+
+**Example output:**
+```
+====================================================================================================
+Video Upload Status
+====================================================================================================
+Filename                                           Status       Progress        YouTube ID
+----------------------------------------------------------------------------------------------------
+DJI_20240413_123456_001_D.MP4                      ✓ COMPLETED  100.0%          dQw4w9WgXcQ
+DJI_20240413_123457_002_D.MP4                      ⟳ UPLOADING  45.2%           -
+DJI_20240413_123458_003_D.MP4                      PENDING      -               -
+DJI_20240413_123459_004_D.MP4                      ✗ FAILED     23.1%           -
+----------------------------------------------------------------------------------------------------
+
+Total: 4 | Completed: 1 | Pending: 1 | Uploading: 1 | Failed: 1
+====================================================================================================
 ```
 
 ## Command-Line Arguments
 
+### Upload Command
 ```
 --rate-limit RATE    Upload rate limit in MB/s (required)
                      Supports fractions like 0.2 for 200 KB/s
@@ -195,6 +238,15 @@ python youtube_uploader.py --rate-limit 0.2
 
 --credentials FILE   Path to OAuth credentials JSON
                      Default: client_secrets.json
+
+--database FILE      Path to SQLite database for tracking
+                     Default: upload_state.db
+```
+
+### List Command
+```
+--directory DIR      Directory containing MP4 files
+                     Default: current directory
 
 --database FILE      Path to SQLite database for tracking
                      Default: upload_state.db
@@ -266,7 +318,7 @@ Videos can have these statuses in the database:
 
 ### Example 1: First Upload
 ```bash
-$ python youtube_uploader.py --rate-limit 1.0
+$ python youtube_uploader.py upload --rate-limit 1.0
 
 ============================================================
 YouTube Uploader for DJI Drone Videos
@@ -320,7 +372,7 @@ Uploading DJI_20240413_123456_001_D.MP4: 100%|████████| 1.23GB/1
 
 ### Example 2: Resume After Interruption
 ```bash
-$ python youtube_uploader.py --rate-limit 1.0
+$ python youtube_uploader.py upload --rate-limit 1.0
 
 [... starts uploading ...]
 Uploading: 45%|██████████          | 567MB/1.23GB [09:27<10:03, 1.00MB/s]
@@ -329,12 +381,30 @@ Uploading: 45%|██████████          | 567MB/1.23GB [09:27<10:
 Interrupted! Current upload progress has been saved.
 Run the script again to resume from where you left off.
 
-$ python youtube_uploader.py --rate-limit 1.0
+$ python youtube_uploader.py upload --rate-limit 1.0
 
 [... skips completed videos ...]
 Processing: DJI_20240413_123456_001_D.MP4
 Resuming upload from 594,542,592 bytes...
 Uploading: 100%|████████████████████| 1.23GB/1.23GB [10:33<00:00, 1.00MB/s]
+```
+
+### Example 3: List Videos
+```bash
+$ python youtube_uploader.py list
+
+====================================================================================================
+Video Upload Status
+====================================================================================================
+Filename                                           Status       Progress        YouTube ID
+----------------------------------------------------------------------------------------------------
+DJI_20240413_123456_001_D.MP4                      ✓ COMPLETED  100.0%          dQw4w9WgXcQ
+DJI_20240413_123457_002_D.MP4                      ✓ COMPLETED  100.0%          xvFZjo5PgG0
+DJI_20240413_123458_003_D.MP4                      PENDING      -               -
+----------------------------------------------------------------------------------------------------
+
+Total: 3 | Completed: 2 | Pending: 1 | Uploading: 0 | Failed: 0
+====================================================================================================
 ```
 
 ## Troubleshooting
