@@ -331,8 +331,8 @@ Examples:
                            help='Directory to search for videos (default: current directory)')
     run_parser.add_argument('--max', type=int, metavar='N',
                            help='Maximum number of video groups to process')
-    run_parser.add_argument('--output-dir', default='.',
-                           help='Output directory for joined videos (default: current directory)')
+    run_parser.add_argument('--output-dir', default=None,
+                           help='Output directory for joined videos (default: source directory)')
     run_parser.add_argument('--size-threshold', type=float, default=3.0, metavar='GB',
                            help='Size threshold in GB for detecting split files (default: 3.0)')
     run_parser.add_argument('--time-threshold', type=int, default=60, metavar='SECONDS',
@@ -364,9 +364,13 @@ Examples:
     # Get input directory from positional argument
     input_dir = args.directory
 
-    # Create output directory if needed (only for run mode)
-    if args.command == 'run' and args.output_dir != '.':
-        os.makedirs(args.output_dir, exist_ok=True)
+    # Set output directory to source directory if not specified (only for run mode)
+    if args.command == 'run':
+        if args.output_dir is None:
+            args.output_dir = input_dir
+        # Create output directory if needed
+        if args.output_dir != '.':
+            os.makedirs(args.output_dir, exist_ok=True)
 
     print(f"{CYAN}Scanning for split videos in: {input_dir}{RESET}")
     print(f"  Size threshold: {args.size_threshold}GB")
