@@ -36,7 +36,10 @@ python youtube_uploader.py upload --rate-limit 1.0
 - Uploads all MP4 files from a directory to YouTube
 - Videos are uploaded as **private** by default
 - Tracks upload progress in SQLite database
-- Can be interrupted (Ctrl+C) and resumed later
+- **Graceful shutdown support**:
+  - Single Ctrl+C: Finishes current upload, then exits cleanly
+  - Double Ctrl+C (within 2 seconds): Force quit immediately
+  - Progress is always saved and can be resumed later
 - Automatic retry on failures (up to 2 attempts)
 
 ### Metadata Extraction
@@ -278,9 +281,19 @@ Total: 4 | Completed: 1 | Pending: 1 | Uploading: 1 | Failed: 1
    - Update database with progress after each chunk
    - Mark as completed or failed
 
-### Resumable Uploads
+### Interrupting and Resuming Uploads
 - Upload progress is saved after each 1MB chunk
-- If interrupted (Ctrl+C, network failure, crash):
+- **Graceful shutdown** (single Ctrl+C):
+  - Finishes uploading the current video (may take a few minutes)
+  - Saves progress to database
+  - Exits cleanly without starting next video
+  - Shows message: "Upload interrupted! Progress has been saved."
+- **Force quit** (double Ctrl+C within 2 seconds):
+  - Immediately terminates the script
+  - Current upload progress is saved up to last chunk
+  - Next run will resume from last saved position
+  - Shows message: "Force quit! Upload progress has been saved."
+- **Network failure or crash**:
   - Database stores current position
   - Next run resumes from last saved position
   - No wasted bandwidth re-uploading completed parts
@@ -382,26 +395,58 @@ Uploading DJI_20240413_123456_001_D.MP4: 100%|████████| 1.23GB/1
 [... continues with remaining videos ...]
 ```
 
-### Example 2: Resume After Interruption
+### Example 2: Graceful Shutdown (Single Ctrl+C)
 ```bash
 $ python youtube_uploader.py upload --rate-limit 1.0
 
-[... starts uploading ...]
+[... uploading first video ...]
 Uploading: 45%|██████████          | 567MB/1.23GB [09:27<10:03, 1.00MB/s]
 ^C
 
-Interrupted! Current upload progress has been saved.
+Interrupt received. Finishing current upload...
+(Press Ctrl+C again within 2 seconds to force quit)
+
+[... continues uploading current video ...]
+Uploading: 100%|████████████████████| 1.23GB/1.23GB [10:33<00:00, 1.00MB/s]
+
+Upload interrupted! Progress has been saved.
+
+✓ Upload completed successfully!
+  Video URL: https://www.youtube.com/watch?v=dQw4w9WgXcQ
+
+============================================================
+Upload session interrupted (graceful shutdown)
+============================================================
+Total: 3 | Completed: 1 | Pending: 2 | Uploading: 0 | Failed: 0
+
+The current upload was finished before stopping.
+Run the script again to continue with remaining videos.
+```
+
+### Example 3: Force Quit (Double Ctrl+C)
+```bash
+$ python youtube_uploader.py upload --rate-limit 1.0
+
+[... uploading ...]
+Uploading: 45%|██████████          | 567MB/1.23GB [09:27<10:03, 1.00MB/s]
+^C
+
+Interrupt received. Finishing current upload...
+(Press Ctrl+C again within 2 seconds to force quit)
+^C
+
+Force quit! Upload progress has been saved.
 Run the script again to resume from where you left off.
 
 $ python youtube_uploader.py upload --rate-limit 1.0
 
-[... skips completed videos ...]
+[... resumes from last position ...]
 Processing: DJI_20240413_123456_001_D.MP4
 Resuming upload from 594,542,592 bytes...
 Uploading: 100%|████████████████████| 1.23GB/1.23GB [10:33<00:00, 1.00MB/s]
 ```
 
-### Example 3: List Videos
+### Example 4: List Videos
 ```bash
 $ python youtube_uploader.py list
 

@@ -49,16 +49,33 @@ class UploadManager:
         self.metadata_extractor = MetadataExtractor()
 
         self.interrupted = False
+        self.interrupt_count = 0
+        self.last_interrupt_time = 0
 
         # Setup signal handler for graceful interruption
         signal.signal(signal.SIGINT, self._signal_handler)
         signal.signal(signal.SIGTERM, self._signal_handler)
 
     def _signal_handler(self, signum, frame):
-        """Handle interrupt signals gracefully."""
-        print("\n\nInterrupted! Current upload progress has been saved.")
-        print("Run the script again to resume from where you left off.")
+        """Handle interrupt signals with graceful shutdown support."""
+        import time
+
+        current_time = time.time()
+        time_since_last = current_time - self.last_interrupt_time
+
+        # If second interrupt within 2 seconds, force quit
+        if self.interrupt_count > 0 and time_since_last < 2.0:
+            print("\n\nForce quit! Upload progress has been saved.")
+            print("Run the script again to resume from where you left off.")
+            raise KeyboardInterrupt("Forced termination")
+
+        # First interrupt - graceful shutdown
+        self.interrupt_count += 1
+        self.last_interrupt_time = current_time
         self.interrupted = True
+
+        print("\n\nInterrupt received. Finishing current upload...")
+        print("(Press Ctrl+C again within 2 seconds to force quit)")
 
     def scan_and_register_videos(self):
         """Scan directory for MP4 files and register them in database."""
@@ -197,8 +214,12 @@ class UploadManager:
                 else:
                     raise Exception("Upload returned no video ID")
 
-            except KeyboardInterrupt:
-                print("\n\nUpload interrupted!")
+            except KeyboardInterrupt as e:
+                # Check if this was a forced termination
+                if "Forced termination" in str(e):
+                    # Re-raise to propagate forced quit
+                    raise
+                print("\n\nUpload interrupted! Progress has been saved.")
                 return False
 
             except Exception as e:
@@ -271,12 +292,16 @@ class UploadManager:
 
         # Print final statistics
         print("\n" + "="*60)
-        print("Upload session completed")
+        if self.interrupted:
+            print("Upload session interrupted (graceful shutdown)")
+        else:
+            print("Upload session completed")
         print("="*60)
         print_stats(self.db.get_stats())
 
         if self.interrupted:
-            print("\nNote: Upload was interrupted. Run the script again to continue.")
+            print("\nThe current upload was finished before stopping.")
+            print("Run the script again to continue with remaining videos.")
 
 
 def list_videos(args):
@@ -371,6 +396,9 @@ def upload_videos(args):
 
     try:
         manager.run()
+    except KeyboardInterrupt:
+        # Forced quit - progress already saved
+        sys.exit(0)
     except Exception as e:
         print(f"\nFatal error: {e}")
         import traceback
