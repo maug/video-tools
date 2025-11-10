@@ -23,7 +23,10 @@ uv pip install -e .
 # 3. Set up YouTube OAuth (see Setup section below)
 # Download client_secrets.json from Google Cloud Console
 
-# 4. Run the uploader
+# 4. Run the uploader (at maximum speed)
+python youtube_uploader.py upload
+
+# Or with rate limiting
 python youtube_uploader.py upload --rate-limit 1.0
 ```
 
@@ -154,31 +157,39 @@ python youtube_uploader.py --help
 
 ### Upload Command
 
-Upload all MP4 files from current directory:
+Upload all MP4 files at maximum speed (no rate limit):
 ```bash
 # Make sure virtual environment is activated
 source .venv/bin/activate
 
+python youtube_uploader.py upload
+```
+
+Upload with rate limiting:
+```bash
 python youtube_uploader.py upload --rate-limit 1.0
 ```
 
 Upload from a specific directory:
 ```bash
-python youtube_uploader.py upload --rate-limit 0.5 --directory /path/to/videos
+python youtube_uploader.py upload --directory /path/to/videos --rate-limit 0.5
 ```
 
 Use custom credentials:
 ```bash
-python youtube_uploader.py upload --rate-limit 1.0 --credentials /path/to/client_secrets.json
+python youtube_uploader.py upload --credentials /path/to/client_secrets.json
 ```
 
 Custom database path:
 ```bash
-python youtube_uploader.py upload --rate-limit 1.0 --database /path/to/upload_state.db
+python youtube_uploader.py upload --database /path/to/upload_state.db
 ```
 
 **Rate limit examples:**
 ```bash
+# Maximum speed (no limit)
+python youtube_uploader.py upload
+
 # Fast: 2 MB/s
 python youtube_uploader.py upload --rate-limit 2.0
 
@@ -230,8 +241,9 @@ Total: 4 | Completed: 1 | Pending: 1 | Uploading: 1 | Failed: 1
 
 ### Upload Command
 ```
---rate-limit RATE    Upload rate limit in MB/s (required)
+--rate-limit RATE    Upload rate limit in MB/s (optional)
                      Supports fractions like 0.2 for 200 KB/s
+                     If not specified, uploads at maximum speed
 
 --directory DIR      Directory containing MP4 files
                      Default: current directory
@@ -316,15 +328,15 @@ Videos can have these statuses in the database:
 
 ## Examples
 
-### Example 1: First Upload
+### Example 1: First Upload (Maximum Speed)
 ```bash
-$ python youtube_uploader.py upload --rate-limit 1.0
+$ python youtube_uploader.py upload
 
 ============================================================
 YouTube Uploader for DJI Drone Videos
 ============================================================
 Directory: /Users/maug/Downloads/a
-Rate limit: 1.0 MB/s
+Rate limit: Unlimited (maximum speed)
 Database: upload_state.db
 ============================================================
 

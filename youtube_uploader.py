@@ -225,7 +225,10 @@ class UploadManager:
         print("YouTube Uploader for DJI Drone Videos")
         print("="*60)
         print(f"Directory: {self.directory}")
-        print(f"Rate limit: {self.rate_limit_mb} MB/s")
+        if self.rate_limit_mb:
+            print(f"Rate limit: {self.rate_limit_mb} MB/s")
+        else:
+            print("Rate limit: Unlimited (maximum speed)")
         print(f"Database: {self.db_path}")
         print("="*60 + "\n")
 
@@ -354,7 +357,7 @@ def upload_videos(args):
         print("4. Download as client_secrets.json")
         sys.exit(1)
 
-    if args.rate_limit <= 0:
+    if args.rate_limit is not None and args.rate_limit <= 0:
         print("Error: Rate limit must be positive")
         sys.exit(1)
 
@@ -386,6 +389,9 @@ Commands:
   list      List all videos with their upload status
 
 Examples:
+  # Upload videos at maximum speed (no rate limit)
+  %(prog)s upload
+
   # Upload videos from current directory at 1 MB/s
   %(prog)s upload --rate-limit 1.0
 
@@ -413,8 +419,8 @@ Examples:
     upload_parser.add_argument(
         '--rate-limit',
         type=float,
-        required=True,
-        help='Upload rate limit in MB/s (e.g., 1.0, 0.5, 0.2)'
+        default=None,
+        help='Upload rate limit in MB/s (e.g., 1.0, 0.5, 0.2). If not specified, upload at maximum speed.'
     )
 
     upload_parser.add_argument(
