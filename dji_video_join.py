@@ -214,10 +214,11 @@ def delete_video_group(group, interactive=True, dry_run=False):
 
     return deleted_count == len(group), deleted_count, False
 
-def join_videos(group, output_file, dry_run=False):
+def join_videos(group, output_file, dry_run=False, group_num=None, total_groups=None):
     """Join videos using ffmpeg concat demuxer"""
 
-    print(f"\n{BLUE}{'[DRY RUN] ' if dry_run else ''}Processing group:{RESET}")
+    group_label = f"Group {group_num}/{total_groups}" if group_num and total_groups else "group"
+    print(f"\n{BLUE}{'[DRY RUN] ' if dry_run else ''}Processing {group_label}:{RESET}")
     total_size = sum(v['size'] for v in group)
     total_duration = sum(v['duration'] for v in group)
 
@@ -233,6 +234,11 @@ def join_videos(group, output_file, dry_run=False):
         print(f"       {format_size(video['size'])}, {video['duration']:.1f}s, {time_str}")
 
     if dry_run:
+        return True
+
+    # Check if output file already exists
+    if os.path.exists(output_file):
+        print(f"{YELLOW}⚠ Output file already exists, skipping:{RESET} {os.path.basename(output_file)}")
         return True
     
     # Create concat file list
@@ -416,16 +422,16 @@ Examples:
     else:
         # Check or Run mode
         success_count = 0
-        for group in groups_to_process:
+        for idx, group in enumerate(groups_to_process, 1):
             output_file = create_output_filename(group[0], args.output_dir if args.command == 'run' else '.')
 
-            if join_videos(group, output_file, dry_run=is_check_mode):
+            if join_videos(group, output_file, dry_run=is_check_mode, group_num=idx, total_groups=len(groups_to_process)):
                 success_count += 1
 
         # Summary
         print(f"\n{CYAN}{'='*60}{RESET}")
         if is_check_mode:
-            print(f"{BLUE}Check complete. Found {len(groups)} split video group(s).{RESET}")
+            print(f"{BLUE}Check complete. Found {len(groups)} split video group(s) to process.{RESET}")
         else:
             print(f"{GREEN}Processed {success_count}/{len(groups_to_process)} video group(s) successfully.{RESET}")
 
