@@ -1,0 +1,429 @@
+#!/usr/bin/env python3
+
+import os
+import argparse
+import subprocess
+import shutil
+from pathlib import Path
+from datetime import datetime, timedelta
+
+# ANSI color codes
+GREEN = '\033[92m'
+RED = '\033[91m'
+YELLOW = '\033[93m'
+CYAN = '\033[96m'
+BLUE = '\033[94m'
+RESET = '\033[0m'
+
+def format_size(size):
+    """Format bytes to human readable"""
+    for unit in ['B', 'KB', 'MB', 'GB', 'TB']:
+        if size < 1024.0:
+            return f"{size:.1f}{unit}"
+        size /= 1024.0
+    return f"{size:.1f}PB"
+
+def get_video_duration(filepath):
+    """Get video duration in seconds using ffprobe"""
+    try:
+        result = subprocess.run([
+            'ffprobe', '-v', 'error',
+            '-show_entries', 'format=duration',
+            '-of', 'default=noprint_wrappers=1:nokey=1',
+            filepath
+        ], capture_output=True, text=True, check=True)
+        return float(result.stdout.strip())
+    except:
+        return 0
+
+def get_video_creation_time(filepath):
+    """Get video creation time from metadata using ffprobe"""
+    try:
+        result = subprocess.run([
+            'ffprobe', '-v', 'error',
+            '-show_entries', 'format_tags=creation_time',
+            '-of', 'default=noprint_wrappers=1:nokey=1',
+            filepath
+        ], capture_output=True, text=True, check=True)
+
+        creation_str = result.stdout.strip()
+        if creation_str:
+            # Parse ISO format datetime and convert to naive (remove timezone info)
+            dt = datetime.fromisoformat(creation_str.replace('Z', '+00:00'))
+            return dt.replace(tzinfo=None)
+    except:
+        pass
+
+    # Fallback to file modification time (already naive)
+    return datetime.fromtimestamp(os.path.getmtime(filepath))
+
+def find_video_groups(directory='.', size_threshold=3.0, time_threshold=60):
+    """
+    Find groups of video files that are likely parts of one recording.
+    
+    Args:
+        directory: Directory to scan
+        size_threshold: Size in GB - files around this size are considered "split files"
+        time_threshold: Max seconds between videos to consider them part of same recording
+    """
+    mp4_files = []
+    
+    # Get all MP4 files with metadata
+    for filename in os.listdir(directory):
+        if filename.upper().endswith(('.MP4', '.MOV')):
+            filepath = os.path.join(directory, filename)
+            try:
+                size = os.path.getsize(filepath)
+                creation_time = get_video_creation_time(filepath)
+                duration = get_video_duration(filepath)
+                
+                mp4_files.append({
+                    'filename': filename,
+                    'filepath': filepath,
+                    'size': size,
+                    'size_gb': size / (1024**3),
+                    'creation_time': creation_time,
+                    'duration': duration
+                })
+            except Exception as e:
+                print(f"{RED}Warning: Could not process {filename}: {e}{RESET}")
+    
+    # Sort by creation time
+    mp4_files.sort(key=lambda x: x['creation_time'])
+    
+    if not mp4_files:
+        return []
+    
+    print(f"\n{CYAN}Analysis:{RESET}")
+    print(f"  Found {len(mp4_files)} video file(s)")
+    
+    # Determine if files look like they're split (many files around same size)
+    large_files = [f for f in mp4_files if f['size_gb'] >= size_threshold - 0.5]
+    
+    if large_files:
+        avg_size = sum(f['size_gb'] for f in large_files) / len(large_files)
+        print(f"  {len(large_files)} file(s) around {avg_size:.1f}GB (likely split files)")
+    
+    # Group files that are close in time and similar in size
+    groups = []
+    current_group = []
+
+    for i, video in enumerate(mp4_files):
+        if not current_group:
+            current_group.append(video)
+        else:
+            last_video = current_group[-1]
+
+            # Calculate time difference
+            time_diff = (video['creation_time'] - last_video['creation_time']).total_seconds()
+
+            # Estimate expected time based on last video's duration
+            expected_time = last_video['duration'] if last_video['duration'] > 0 else 0
+
+            # Check if videos should be grouped:
+            # Time difference is reasonable (within threshold or close to video duration)
+            time_matches = (
+                time_diff <= time_threshold or
+                (expected_time > 0 and abs(time_diff - expected_time) <= 30)
+            )
+
+            # Check size criteria
+            is_large_file = video['size_gb'] >= size_threshold - 0.5
+            last_is_large = last_video['size_gb'] >= size_threshold - 0.5
+
+            # Determine if this video should be added to current group:
+            # 1. Both are large files and time matches (normal split continuation)
+            # 2. Last was large, current is smaller, and time matches (final part of split)
+            should_group = False
+            if is_large_file and last_is_large and time_matches:
+                # Both large, normal continuation
+                should_group = True
+            elif last_is_large and not is_large_file and time_matches and len(current_group) >= 1:
+                # Last was large, this is smaller - likely final part
+                should_group = True
+
+            if should_group:
+                current_group.append(video)
+            else:
+                # Save current group if it has multiple parts
+                if len(current_group) > 1:
+                    groups.append(current_group)
+                current_group = [video]
+
+    # Don't forget the last group
+    if len(current_group) > 1:
+        groups.append(current_group)
+    
+    return groups
+
+def create_output_filename(first_video, output_dir='.'):
+    """Create output filename based on first video's creation time"""
+    dt = first_video['creation_time']
+    
+    # Extract base name without extension
+    base_name = os.path.splitext(first_video['filename'])[0]
+    
+    # Create filename: BASENAME_merged_YYYYMMDD_HHMMSS.MP4
+    output_name = f"{base_name}_merged_{dt.strftime('%Y%m%d_%H%M%S')}.MP4"
+    return os.path.join(output_dir, output_name)
+
+def delete_video_group(group, interactive=True, dry_run=False):
+    """Delete all videos in a group"""
+
+    print(f"\n{BLUE}{'[DRY RUN] ' if dry_run else ''}Deleting group:{RESET}")
+    total_size = sum(v['size'] for v in group)
+    total_duration = sum(v['duration'] for v in group)
+
+    print(f"  Parts: {len(group)}")
+    print(f"  Total size: {format_size(total_size)}")
+    print(f"  Total duration: {total_duration:.1f}s ({total_duration/60:.1f}min)")
+    print(f"  Time span: {group[0]['creation_time'].strftime('%Y-%m-%d %H:%M:%S')} to {group[-1]['creation_time'].strftime('%H:%M:%S')}")
+
+    for i, video in enumerate(group, 1):
+        time_str = video['creation_time'].strftime('%H:%M:%S')
+        print(f"    {i}. {video['filename']}")
+        print(f"       {format_size(video['size'])}, {video['duration']:.1f}s, {time_str}")
+
+    if dry_run:
+        return True, len(group), False
+
+    # Interactive confirmation
+    if interactive:
+        while True:
+            response = input(f"\n{YELLOW}Delete this group? [y]es / [n]o / [a]bort: {RESET}").lower().strip()
+            if response in ['y', 'yes']:
+                break
+            elif response in ['n', 'no']:
+                print(f"{YELLOW}Skipping this group.{RESET}")
+                return False, 0, False
+            elif response in ['a', 'abort']:
+                print(f"{RED}Aborting deletion.{RESET}")
+                return False, 0, True
+            else:
+                print(f"{RED}Invalid response. Please enter 'y', 'n', or 'a'.{RESET}")
+
+    # Delete all files in the group
+    deleted_count = 0
+    for video in group:
+        try:
+            os.remove(video['filepath'])
+            print(f"  {GREEN}✓ Deleted:{RESET} {video['filename']}")
+            deleted_count += 1
+        except Exception as e:
+            print(f"  {RED}✗ Error deleting {video['filename']}: {e}{RESET}")
+
+    return deleted_count == len(group), deleted_count, False
+
+def join_videos(group, output_file, dry_run=False):
+    """Join videos using ffmpeg concat demuxer"""
+
+    print(f"\n{BLUE}{'[DRY RUN] ' if dry_run else ''}Processing group:{RESET}")
+    total_size = sum(v['size'] for v in group)
+    total_duration = sum(v['duration'] for v in group)
+
+    print(f"  Parts: {len(group)}")
+    print(f"  Total size: {format_size(total_size)}")
+    print(f"  Total duration: {total_duration:.1f}s ({total_duration/60:.1f}min)")
+    print(f"  Time span: {group[0]['creation_time'].strftime('%Y-%m-%d %H:%M:%S')} to {group[-1]['creation_time'].strftime('%H:%M:%S')}")
+    print(f"  Output: {CYAN}{output_file}{RESET}")
+
+    for i, video in enumerate(group, 1):
+        time_str = video['creation_time'].strftime('%H:%M:%S')
+        print(f"    {i}. {video['filename']}")
+        print(f"       {format_size(video['size'])}, {video['duration']:.1f}s, {time_str}")
+
+    if dry_run:
+        return True
+    
+    # Create concat file list
+    concat_file = 'concat_list.txt'
+    try:
+        with open(concat_file, 'w') as f:
+            for video in group:
+                # Use absolute path to avoid issues
+                abs_path = os.path.abspath(video['filepath'])
+                # Escape single quotes in path
+                escaped_path = abs_path.replace("'", "'\\''")
+                f.write(f"file '{escaped_path}'\n")
+
+        # Get creation_time from first video to preserve it
+        creation_time = group[0]['creation_time'].strftime('%Y-%m-%dT%H:%M:%S.000000Z')
+
+        # Run ffmpeg
+        print(f"\n{YELLOW}Joining videos...{RESET}")
+        result = subprocess.run([
+            'ffmpeg', '-f', 'concat', '-safe', '0',
+            '-i', concat_file,
+            '-c', 'copy',  # Copy without re-encoding
+            '-metadata', f'creation_time={creation_time}',  # Preserve creation time
+            '-y',  # Overwrite output file if exists
+            output_file
+        ], capture_output=True, text=True)
+        
+        if result.returncode == 0:
+            # Set file timestamp to match first video
+            first_video_stat = os.stat(group[0]['filepath'])
+            os.utime(output_file, (first_video_stat.st_atime, first_video_stat.st_mtime))
+
+            output_size = os.path.getsize(output_file)
+            output_duration = get_video_duration(output_file)
+            print(f"{GREEN}✓ Successfully created:{RESET} {output_file}")
+            print(f"  Output size: {format_size(output_size)}")
+            print(f"  Output duration: {output_duration:.1f}s ({output_duration/60:.1f}min)")
+
+            # Copy SRT file if it exists for the first video part
+            first_video_srt = os.path.splitext(group[0]['filepath'])[0] + '.SRT'
+            if not os.path.exists(first_video_srt):
+                # Try lowercase extension
+                first_video_srt = os.path.splitext(group[0]['filepath'])[0] + '.srt'
+
+            if os.path.exists(first_video_srt):
+                output_srt = os.path.splitext(output_file)[0] + '.SRT'
+                try:
+                    shutil.copy2(first_video_srt, output_srt)
+                    print(f"{GREEN}✓ Copied SRT file:{RESET} {os.path.basename(output_srt)}")
+                except Exception as e:
+                    print(f"{YELLOW}⚠ Could not copy SRT file: {e}{RESET}")
+
+            return True
+        else:
+            print(f"{RED}✗ Error joining videos:{RESET}")
+            print(result.stderr)
+            return False
+            
+    finally:
+        # Cleanup concat file
+        if os.path.exists(concat_file):
+            os.remove(concat_file)
+
+def main():
+    parser = argparse.ArgumentParser(
+        description='Find and join split drone video recordings based on timestamps and file sizes',
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  %(prog)s check                           # Check for split videos without processing
+  %(prog)s check ./my/videos               # Check in specific directory
+  %(prog)s run                             # Process all found videos
+  %(prog)s run ./my/videos --max 2         # Process first 2 groups in directory
+  %(prog)s run --output-dir ./joined       # Save to specific directory
+  %(prog)s delete ./my/videos --max 2      # Delete parts of first 2 video groups
+  %(prog)s run --size-threshold 3.5        # Consider files ~3.5GB as split files
+  %(prog)s check --time-threshold 120      # Allow up to 120s gap between parts
+        """
+    )
+
+    # Add subcommands
+    subparsers = parser.add_subparsers(dest='command', help='Command to execute')
+
+    # Check command
+    check_parser = subparsers.add_parser('check', help='Check for split videos without processing')
+    check_parser.add_argument('directory', nargs='?', default='.',
+                             help='Directory to search for videos (default: current directory)')
+    check_parser.add_argument('--size-threshold', type=float, default=3.0, metavar='GB',
+                             help='Size threshold in GB for detecting split files (default: 3.0)')
+    check_parser.add_argument('--time-threshold', type=int, default=60, metavar='SECONDS',
+                             help='Max seconds between videos to group them (default: 60)')
+
+    # Run command
+    run_parser = subparsers.add_parser('run', help='Process and join split videos')
+    run_parser.add_argument('directory', nargs='?', default='.',
+                           help='Directory to search for videos (default: current directory)')
+    run_parser.add_argument('--max', type=int, metavar='N',
+                           help='Maximum number of video groups to process')
+    run_parser.add_argument('--output-dir', default='.',
+                           help='Output directory for joined videos (default: current directory)')
+    run_parser.add_argument('--size-threshold', type=float, default=3.0, metavar='GB',
+                           help='Size threshold in GB for detecting split files (default: 3.0)')
+    run_parser.add_argument('--time-threshold', type=int, default=60, metavar='SECONDS',
+                           help='Max seconds between videos to group them (default: 60)')
+
+    # Delete command
+    delete_parser = subparsers.add_parser('delete', help='Delete parts of split video groups')
+    delete_parser.add_argument('directory', nargs='?', default='.',
+                              help='Directory to search for videos (default: current directory)')
+    delete_parser.add_argument('--max', type=int, metavar='N',
+                              help='Maximum number of video groups to delete')
+    delete_parser.add_argument('--force', action='store_true',
+                              help='Delete without interactive confirmation')
+    delete_parser.add_argument('--size-threshold', type=float, default=3.0, metavar='GB',
+                              help='Size threshold in GB for detecting split files (default: 3.0)')
+    delete_parser.add_argument('--time-threshold', type=int, default=60, metavar='SECONDS',
+                              help='Max seconds between videos to group them (default: 60)')
+
+    args = parser.parse_args()
+
+    # If no command provided, show usage
+    if not args.command:
+        parser.print_help()
+        return
+
+    is_check_mode = args.command == 'check'
+    is_delete_mode = args.command == 'delete'
+
+    # Get input directory from positional argument
+    input_dir = args.directory
+
+    # Create output directory if needed (only for run mode)
+    if args.command == 'run' and args.output_dir != '.':
+        os.makedirs(args.output_dir, exist_ok=True)
+
+    print(f"{CYAN}Scanning for split videos in: {input_dir}{RESET}")
+    print(f"  Size threshold: {args.size_threshold}GB")
+    print(f"  Time threshold: {args.time_threshold}s")
+
+    groups = find_video_groups(
+        input_dir,
+        size_threshold=args.size_threshold,
+        time_threshold=args.time_threshold
+    )
+
+    if not groups:
+        print(f"\n{YELLOW}No split videos found.{RESET}")
+        return
+
+    print(f"\n{GREEN}Found {len(groups)} split video group(s){RESET}\n")
+
+    # Apply max limit if specified (available in run and delete modes)
+    groups_to_process = groups[:args.max] if (hasattr(args, 'max') and args.max) else groups
+
+    if hasattr(args, 'max') and args.max and len(groups) > args.max:
+        print(f"{YELLOW}Processing only first {args.max} group(s) (out of {len(groups)} found){RESET}\n")
+
+    # Process groups based on mode
+    if is_delete_mode:
+        # Delete mode
+        success_count = 0
+        total_files_deleted = 0
+        interactive = not args.force
+
+        for group in groups_to_process:
+            success, files_deleted, abort = delete_video_group(group, interactive=interactive, dry_run=False)
+            if abort:
+                print(f"\n{RED}Deletion aborted by user.{RESET}")
+                break
+            if success:
+                success_count += 1
+            total_files_deleted += files_deleted
+
+        # Summary
+        print(f"\n{CYAN}{'='*60}{RESET}")
+        print(f"{GREEN}Deleted {total_files_deleted} file(s) from {success_count}/{len(groups_to_process)} video group(s).{RESET}")
+    else:
+        # Check or Run mode
+        success_count = 0
+        for group in groups_to_process:
+            output_file = create_output_filename(group[0], args.output_dir if args.command == 'run' else '.')
+
+            if join_videos(group, output_file, dry_run=is_check_mode):
+                success_count += 1
+
+        # Summary
+        print(f"\n{CYAN}{'='*60}{RESET}")
+        if is_check_mode:
+            print(f"{BLUE}Check complete. Found {len(groups)} split video group(s).{RESET}")
+        else:
+            print(f"{GREEN}Processed {success_count}/{len(groups_to_process)} video group(s) successfully.{RESET}")
+
+if __name__ == "__main__":
+    main()
