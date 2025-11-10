@@ -1,2 +1,36 @@
 *.mp4
 *.srt
+
+# Credentials
+client_secrets.json
+token.json
+*.json.bak
+
+# Backup files
+*.bak
+requirements.txt.bak
+
+# Database
+upload_state.db
+*.db
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+ENV/
+.venv
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db

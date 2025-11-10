@@ -1,0 +1,363 @@
+#!/usr/bin/env python3
+"""
+YouTube Uploader for DJI Drone Videos
+
+Uploads MP4 files to YouTube with:
+- Rate-limited uploads
+- Resumable upload support
+- GPS extraction from videos and SRT files
+- Reverse geocoding for location names
+- SQLite-based progress tracking
+"""
+import argparse
+import os
+import sys
+from pathlib import Path
+import signal
+
+from modules.database import UploadDatabase
+from modules.youtube_api import YouTubeUploader
+from modules.metadata_extractor import MetadataExtractor
+from modules.geocoder import ReverseGeocoder
+from modules.utils import (
+    get_mp4_files, format_video_title, format_video_description, print_stats
+)
+
+
+class UploadManager:
+    """Manages the upload process for multiple videos."""
+
+    def __init__(self, directory: str, credentials_path: str, rate_limit_mb: float,
+                 db_path: str = 'upload_state.db'):
+        """
+        Initialize upload manager.
+
+        Args:
+            directory: Directory containing MP4 files
+            credentials_path: Path to YouTube OAuth credentials
+            rate_limit_mb: Upload rate limit in MB/s
+            db_path: Path to SQLite database
+        """
+        self.directory = directory
+        self.credentials_path = credentials_path
+        self.rate_limit_mb = rate_limit_mb
+        self.db_path = db_path
+
+        self.db = UploadDatabase(db_path)
+        self.uploader = YouTubeUploader(credentials_path, rate_limit_mb=rate_limit_mb)
+        self.geocoder = ReverseGeocoder()
+        self.metadata_extractor = MetadataExtractor()
+
+        self.interrupted = False
+
+        # Setup signal handler for graceful interruption
+        signal.signal(signal.SIGINT, self._signal_handler)
+        signal.signal(signal.SIGTERM, self._signal_handler)
+
+    def _signal_handler(self, signum, frame):
+        """Handle interrupt signals gracefully."""
+        print("\n\nInterrupted! Current upload progress has been saved.")
+        print("Run the script again to resume from where you left off.")
+        self.interrupted = True
+
+    def scan_and_register_videos(self):
+        """Scan directory for MP4 files and register them in database."""
+        print(f"Scanning directory: {self.directory}")
+        mp4_files = get_mp4_files(self.directory)
+
+        if not mp4_files:
+            print("No MP4 files found in directory.")
+            return
+
+        print(f"Found {len(mp4_files)} MP4 file(s)")
+
+        # Register files in database if not already present
+        for file_path in mp4_files:
+            existing = self.db.get_upload(file_path)
+            if not existing:
+                file_size = os.path.getsize(file_path)
+                self.db.add_or_update_upload(
+                    file_path,
+                    file_size=file_size,
+                    status='pending'
+                )
+                print(f"  Registered: {Path(file_path).name}")
+
+    def process_video(self, file_path: str, upload_record: dict) -> bool:
+        """
+        Process and upload a single video.
+
+        Args:
+            file_path: Path to video file
+            upload_record: Database record for this upload
+
+        Returns:
+            True if successful, False otherwise
+        """
+        filename = Path(file_path).name
+        print(f"\n{'='*60}")
+        print(f"Processing: {filename}")
+        print(f"{'='*60}")
+
+        # Extract video metadata
+        print("Extracting video metadata...")
+        video_metadata = self.metadata_extractor.extract_video_metadata(file_path)
+
+        # Extract GPS coordinates
+        print("Extracting GPS coordinates...")
+        gps_data = self.metadata_extractor.extract_gps(file_path)
+
+        location_name = None
+        if gps_data:
+            print(f"GPS found: {gps_data['latitude']:.6f}, {gps_data['longitude']:.6f}")
+
+            # Save GPS to database
+            self.db.add_or_update_upload(
+                file_path,
+                latitude=gps_data['latitude'],
+                longitude=gps_data['longitude'],
+                altitude=gps_data.get('altitude')
+            )
+
+            # Reverse geocode (only when ready to upload, respecting rate limit)
+            print("Looking up location name...")
+            location_info = self.geocoder.reverse_geocode(
+                gps_data['latitude'],
+                gps_data['longitude']
+            )
+
+            if location_info:
+                location_name = location_info['formatted']
+                print(f"Location: {location_name}")
+
+                # Save location to database
+                self.db.add_or_update_upload(
+                    file_path,
+                    location_name=location_name
+                )
+        else:
+            print("No GPS data found in video or SRT file")
+
+        # Format title and description
+        title = format_video_title(filename, location_name)
+        description = format_video_description(video_metadata, gps_data, location_name)
+
+        print(f"\nTitle: {title}")
+        print(f"Description:\n{description}\n")
+
+        # Save metadata to database
+        self.db.add_or_update_upload(
+            file_path,
+            title=title,
+            description=description
+        )
+
+        # Upload video
+        max_attempts = 2
+        attempt = 0
+
+        while attempt < max_attempts and not self.interrupted:
+            attempt += 1
+
+            try:
+                # Check if we can resume
+                existing_session_uri = upload_record.get('upload_session_uri')
+                bytes_uploaded = upload_record.get('bytes_uploaded', 0)
+
+                # Mark as uploading
+                self.db.mark_uploading(file_path, existing_session_uri)
+
+                # Progress callback to update database
+                def progress_callback(current_bytes, total_bytes):
+                    if self.interrupted:
+                        raise KeyboardInterrupt("Upload interrupted by user")
+
+                    # Update database every ~10MB
+                    if current_bytes % (10 * 1024 * 1024) < (1 * 1024 * 1024):
+                        self.db.update_progress(file_path, current_bytes)
+
+                # Upload
+                print(f"\nAttempt {attempt}/{max_attempts}")
+                video_id = self.uploader.upload_video(
+                    file_path,
+                    title=title,
+                    description=description,
+                    privacy_status='private',
+                    existing_session_uri=existing_session_uri,
+                    bytes_uploaded=bytes_uploaded,
+                    progress_callback=progress_callback
+                )
+
+                if video_id:
+                    # Mark as completed
+                    self.db.mark_completed(file_path, video_id)
+                    print(f"\n✓ Upload completed successfully!")
+                    print(f"  Video URL: https://www.youtube.com/watch?v={video_id}")
+                    return True
+                else:
+                    raise Exception("Upload returned no video ID")
+
+            except KeyboardInterrupt:
+                print("\n\nUpload interrupted!")
+                return False
+
+            except Exception as e:
+                error_msg = str(e)
+                print(f"\n✗ Upload failed: {error_msg}")
+
+                if attempt < max_attempts:
+                    print(f"Retrying... (attempt {attempt + 1}/{max_attempts})")
+                    # Clear session URI to restart upload
+                    upload_record['upload_session_uri'] = None
+                    upload_record['bytes_uploaded'] = 0
+                else:
+                    # Mark as failed
+                    self.db.mark_failed(file_path, error_msg)
+                    print(f"\n✗ Upload failed after {max_attempts} attempts")
+                    print("  Marked as failed. Fix the issue and run again to retry.")
+                    return False
+
+        return False
+
+    def run(self):
+        """Run the upload process."""
+        print("\n" + "="*60)
+        print("YouTube Uploader for DJI Drone Videos")
+        print("="*60)
+        print(f"Directory: {self.directory}")
+        print(f"Rate limit: {self.rate_limit_mb} MB/s")
+        print(f"Database: {self.db_path}")
+        print("="*60 + "\n")
+
+        # Authenticate with YouTube
+        print("Authenticating with YouTube...")
+        self.uploader.authenticate()
+        print("✓ Authentication successful\n")
+
+        # Scan and register videos
+        self.scan_and_register_videos()
+
+        # Get pending uploads
+        pending_uploads = self.db.get_pending_uploads()
+
+        if not pending_uploads:
+            print("\nNo videos to upload. All videos are either completed or failed.")
+            print_stats(self.db.get_stats())
+            return
+
+        print(f"\n{len(pending_uploads)} video(s) to upload")
+
+        # Process each video
+        for upload_record in pending_uploads:
+            if self.interrupted:
+                break
+
+            file_path = upload_record['file_path']
+
+            # Check if file exists
+            if not os.path.exists(file_path):
+                print(f"\n✗ File not found: {file_path}")
+                self.db.mark_failed(file_path, "File not found", increment_retry=False)
+                continue
+
+            # Process video
+            success = self.process_video(file_path, upload_record)
+
+            if not success and self.interrupted:
+                break
+
+        # Print final statistics
+        print("\n" + "="*60)
+        print("Upload session completed")
+        print("="*60)
+        print_stats(self.db.get_stats())
+
+        if self.interrupted:
+            print("\nNote: Upload was interrupted. Run the script again to continue.")
+
+
+def main():
+    """Main entry point."""
+    parser = argparse.ArgumentParser(
+        description='Upload DJI drone videos to YouTube with rate limiting and metadata',
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  # Upload videos from current directory at 1 MB/s
+  %(prog)s --rate-limit 1.0
+
+  # Upload from specific directory at 0.5 MB/s
+  %(prog)s --directory /path/to/videos --rate-limit 0.5
+
+  # Use custom credentials file
+  %(prog)s --rate-limit 1.0 --credentials /path/to/client_secrets.json
+        """
+    )
+
+    parser.add_argument(
+        '--rate-limit',
+        type=float,
+        required=True,
+        help='Upload rate limit in MB/s (e.g., 1.0, 0.5, 0.2)'
+    )
+
+    parser.add_argument(
+        '--directory',
+        type=str,
+        default='.',
+        help='Directory containing MP4 files (default: current directory)'
+    )
+
+    parser.add_argument(
+        '--credentials',
+        type=str,
+        default='client_secrets.json',
+        help='Path to YouTube OAuth credentials file (default: client_secrets.json)'
+    )
+
+    parser.add_argument(
+        '--database',
+        type=str,
+        default='upload_state.db',
+        help='Path to SQLite database (default: upload_state.db)'
+    )
+
+    args = parser.parse_args()
+
+    # Validate arguments
+    if not os.path.exists(args.directory):
+        print(f"Error: Directory not found: {args.directory}")
+        sys.exit(1)
+
+    if not os.path.exists(args.credentials):
+        print(f"Error: Credentials file not found: {args.credentials}")
+        print("\nPlease create OAuth credentials:")
+        print("1. Go to https://console.cloud.google.com/")
+        print("2. Create a project and enable YouTube Data API v3")
+        print("3. Create OAuth 2.0 credentials (Desktop app)")
+        print("4. Download as client_secrets.json")
+        sys.exit(1)
+
+    if args.rate_limit <= 0:
+        print("Error: Rate limit must be positive")
+        sys.exit(1)
+
+    # Create upload manager and run
+    manager = UploadManager(
+        directory=args.directory,
+        credentials_path=args.credentials,
+        rate_limit_mb=args.rate_limit,
+        db_path=args.database
+    )
+
+    try:
+        manager.run()
+    except Exception as e:
+        print(f"\nFatal error: {e}")
+        import traceback
+        traceback.print_exc()
+        sys.exit(1)
+
+
+if __name__ == '__main__':
+    main()
