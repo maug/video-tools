@@ -186,6 +186,55 @@ def create_output_filename(first_video, output_dir='.'):
     output_name = f"{base_name}_merged_{dt.strftime('%Y%m%d_%H%M%S')}.MP4"
     return os.path.join(output_dir, output_name)
 
+def move_video_group(group, dest_dir, group_start_time=None, group_num=None, total_groups=None):
+    """Move all videos and SRT files in a group to destination directory"""
+
+    if group_start_time is not None:
+        elapsed = time.time() - group_start_time
+        print(f"\n{MAGENTA}⏱ Elapsed time: {format_elapsed_time(elapsed)}{RESET}")
+
+    group_label = f"Group {group_num}/{total_groups}" if group_num and total_groups else "group"
+    print(f"\n{BLUE}Moving {group_label}:{RESET}")
+    total_size = sum(v['size'] for v in group)
+    total_duration = sum(v['duration'] for v in group)
+
+    print(f"  Parts: {len(group)}")
+    print(f"  Total size: {format_size(total_size)}")
+    print(f"  Total duration: {total_duration:.1f}s ({total_duration/60:.1f}min)")
+    print(f"  Time span: {group[0]['creation_time'].strftime('%Y-%m-%d %H:%M:%S')} to {group[-1]['creation_time'].strftime('%H:%M:%S')}")
+    print(f"  Destination: {CYAN}{dest_dir}{RESET}")
+
+    for i, video in enumerate(group, 1):
+        time_str = video['creation_time'].strftime('%H:%M:%S')
+        print(f"    {i}. {video['filename']}")
+        print(f"       {format_size(video['size'])}, {video['duration']:.1f}s, {time_str}")
+
+    # Move all files in the group
+    moved_count = 0
+    for video in group:
+        try:
+            # Move video file
+            dest_path = os.path.join(dest_dir, video['filename'])
+            shutil.move(video['filepath'], dest_path)
+            print(f"  {GREEN}✓ Moved:{RESET} {video['filename']}")
+            moved_count += 1
+
+            # Check for and move SRT file
+            srt_path = os.path.splitext(video['filepath'])[0] + '.SRT'
+            if not os.path.exists(srt_path):
+                srt_path = os.path.splitext(video['filepath'])[0] + '.srt'
+
+            if os.path.exists(srt_path):
+                srt_filename = os.path.basename(srt_path)
+                dest_srt_path = os.path.join(dest_dir, srt_filename)
+                shutil.move(srt_path, dest_srt_path)
+                print(f"  {GREEN}✓ Moved SRT:{RESET} {srt_filename}")
+
+        except Exception as e:
+            print(f"  {RED}✗ Error moving {video['filename']}: {e}{RESET}")
+
+    return moved_count == len(group), moved_count
+
 def delete_video_group(group, interactive=True, dry_run=False, group_start_time=None):
     """Delete all videos in a group"""
 
@@ -346,6 +395,8 @@ Examples:
   %(prog)s run ./my/videos --max 2         # Process first 2 groups in directory
   %(prog)s run --output-dir ./joined       # Save to specific directory
   %(prog)s delete ./my/videos --max 2      # Delete parts of first 2 video groups
+  %(prog)s move ./source ./dest            # Move unmerged groups to destination
+  %(prog)s move ./source ./dest --max 5    # Move first 5 unmerged groups
   %(prog)s run --size-threshold 3.5        # Consider files ~3.5GB as split files
   %(prog)s check --time-threshold 120      # Allow up to 120s gap between parts
         """
@@ -389,6 +440,19 @@ Examples:
     delete_parser.add_argument('--time-threshold', type=int, default=60, metavar='SECONDS',
                               help='Max seconds between videos to group them (default: 60)')
 
+    # Move command
+    move_parser = subparsers.add_parser('move', help='Move unmerged video groups to destination directory')
+    move_parser.add_argument('source_dir',
+                            help='Source directory to search for videos')
+    move_parser.add_argument('dest_dir',
+                            help='Destination directory to move videos to')
+    move_parser.add_argument('--max', type=int, metavar='N',
+                            help='Maximum number of video groups to move')
+    move_parser.add_argument('--size-threshold', type=float, default=3.0, metavar='GB',
+                            help='Size threshold in GB for detecting split files (default: 3.0)')
+    move_parser.add_argument('--time-threshold', type=int, default=60, metavar='SECONDS',
+                            help='Max seconds between videos to group them (default: 60)')
+
     args = parser.parse_args()
 
     # If no command provided, show usage
@@ -398,9 +462,16 @@ Examples:
 
     is_check_mode = args.command == 'check'
     is_delete_mode = args.command == 'delete'
+    is_move_mode = args.command == 'move'
 
     # Get input directory from positional argument
-    input_dir = args.directory
+    if is_move_mode:
+        input_dir = args.source_dir
+        dest_dir = args.dest_dir
+        # Create destination directory if needed
+        os.makedirs(dest_dir, exist_ok=True)
+    else:
+        input_dir = args.directory
 
     # Set output directory to source directory if not specified (only for run mode)
     if args.command == 'run':
@@ -426,13 +497,33 @@ Examples:
 
     print(f"\n{GREEN}Found {len(groups)} split video group(s){RESET}")
 
+    # For move mode, filter out already merged groups
+    if is_move_mode:
+        unmerged_groups = []
+        for group in groups:
+            output_file = create_output_filename(group[0], input_dir)
+            if not os.path.exists(output_file):
+                unmerged_groups.append(group)
+
+        if len(unmerged_groups) < len(groups):
+            merged_count = len(groups) - len(unmerged_groups)
+            print(f"{YELLOW}Skipping {merged_count} already merged group(s){RESET}")
+
+        groups = unmerged_groups
+
+        if not groups:
+            print(f"\n{YELLOW}No unmerged groups found to move.{RESET}")
+            return
+
+        print(f"{GREEN}Found {len(groups)} unmerged group(s) to move{RESET}")
+
     # Calculate total size across all groups
     total_size_all_groups = sum(sum(v['size'] for v in group) for group in groups)
     total_duration_all_groups = sum(sum(v['duration'] for v in group) for group in groups)
     print(f"{CYAN}Total size of all groups: {format_size(total_size_all_groups)}{RESET}")
     print(f"{CYAN}Total duration of all groups: {total_duration_all_groups:.1f}s ({total_duration_all_groups/60:.1f}min){RESET}\n")
 
-    # Apply max limit if specified (available in run and delete modes)
+    # Apply max limit if specified (available in run, delete, and move modes)
     groups_to_process = groups[:args.max] if (hasattr(args, 'max') and args.max) else groups
 
     if hasattr(args, 'max') and args.max and len(groups) > args.max:
@@ -443,7 +534,30 @@ Examples:
     last_group_end_time = total_start_time
 
     # Process groups based on mode
-    if is_delete_mode:
+    if is_move_mode:
+        # Move mode
+        success_count = 0
+        total_files_moved = 0
+
+        for idx, group in enumerate(groups_to_process, 1):
+            success, files_moved = move_video_group(
+                group,
+                dest_dir,
+                group_start_time=last_group_end_time if idx > 1 else None,
+                group_num=idx,
+                total_groups=len(groups_to_process)
+            )
+            last_group_end_time = time.time()
+            if success:
+                success_count += 1
+            total_files_moved += files_moved
+
+        # Summary
+        print(f"\n{CYAN}{'='*60}{RESET}")
+        total_elapsed = time.time() - total_start_time
+        print(f"{MAGENTA}⏱ Total elapsed time: {format_elapsed_time(total_elapsed)}{RESET}")
+        print(f"{GREEN}Moved {total_files_moved} file(s) from {success_count}/{len(groups_to_process)} video group(s).{RESET}")
+    elif is_delete_mode:
         # Delete mode
         success_count = 0
         total_files_deleted = 0
