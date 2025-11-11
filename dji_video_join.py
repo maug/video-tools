@@ -4,6 +4,7 @@ import os
 import argparse
 import subprocess
 import shutil
+import time
 from datetime import datetime
 
 # ANSI color codes
@@ -12,6 +13,7 @@ RED = '\033[91m'
 YELLOW = '\033[93m'
 CYAN = '\033[96m'
 BLUE = '\033[94m'
+MAGENTA = '\033[95m'
 RESET = '\033[0m'
 
 def format_size(size):
@@ -21,6 +23,20 @@ def format_size(size):
             return f"{size:.1f}{unit}"
         size /= 1024.0
     return f"{size:.1f}PB"
+
+def format_elapsed_time(seconds):
+    """Format elapsed time in seconds to human readable format"""
+    if seconds < 60:
+        return f"{seconds:.1f}s"
+    elif seconds < 3600:
+        mins = int(seconds // 60)
+        secs = seconds % 60
+        return f"{mins}m {secs:.1f}s"
+    else:
+        hours = int(seconds // 3600)
+        mins = int((seconds % 3600) // 60)
+        secs = seconds % 60
+        return f"{hours}h {mins}m {secs:.1f}s"
 
 def get_video_duration(filepath):
     """Get video duration in seconds using ffprobe"""
@@ -170,8 +186,12 @@ def create_output_filename(first_video, output_dir='.'):
     output_name = f"{base_name}_merged_{dt.strftime('%Y%m%d_%H%M%S')}.MP4"
     return os.path.join(output_dir, output_name)
 
-def delete_video_group(group, interactive=True, dry_run=False):
+def delete_video_group(group, interactive=True, dry_run=False, group_start_time=None):
     """Delete all videos in a group"""
+
+    if group_start_time is not None:
+        elapsed = time.time() - group_start_time
+        print(f"\n{MAGENTA}⏱ Elapsed time: {format_elapsed_time(elapsed)}{RESET}")
 
     print(f"\n{BLUE}{'[DRY RUN] ' if dry_run else ''}Deleting group:{RESET}")
     total_size = sum(v['size'] for v in group)
@@ -217,8 +237,12 @@ def delete_video_group(group, interactive=True, dry_run=False):
 
     return deleted_count == len(group), deleted_count, False
 
-def join_videos(group, output_file, dry_run=False, group_num=None, total_groups=None):
+def join_videos(group, output_file, dry_run=False, group_num=None, total_groups=None, group_start_time=None):
     """Join videos using ffmpeg concat demuxer"""
+
+    if group_start_time is not None:
+        elapsed = time.time() - group_start_time
+        print(f"\n{MAGENTA}⏱ Elapsed time: {format_elapsed_time(elapsed)}{RESET}")
 
     group_label = f"Group {group_num}/{total_groups}" if group_num and total_groups else "group"
     print(f"\n{BLUE}{'[DRY RUN] ' if dry_run else ''}Processing {group_label}:{RESET}")
@@ -235,6 +259,11 @@ def join_videos(group, output_file, dry_run=False, group_num=None, total_groups=
         time_str = video['creation_time'].strftime('%H:%M:%S')
         print(f"    {i}. {video['filename']}")
         print(f"       {format_size(video['size'])}, {video['duration']:.1f}s, {time_str}")
+
+    # Check if output already exists and show status
+    if os.path.exists(output_file):
+        output_size = os.path.getsize(output_file)
+        print(f"  {GREEN}✓ Merged output exists:{RESET} {format_size(output_size)}")
 
     if dry_run:
         return True
@@ -395,13 +424,23 @@ Examples:
         print(f"\n{YELLOW}No split videos found.{RESET}")
         return
 
-    print(f"\n{GREEN}Found {len(groups)} split video group(s){RESET}\n")
+    print(f"\n{GREEN}Found {len(groups)} split video group(s){RESET}")
+
+    # Calculate total size across all groups
+    total_size_all_groups = sum(sum(v['size'] for v in group) for group in groups)
+    total_duration_all_groups = sum(sum(v['duration'] for v in group) for group in groups)
+    print(f"{CYAN}Total size of all groups: {format_size(total_size_all_groups)}{RESET}")
+    print(f"{CYAN}Total duration of all groups: {total_duration_all_groups:.1f}s ({total_duration_all_groups/60:.1f}min){RESET}\n")
 
     # Apply max limit if specified (available in run and delete modes)
     groups_to_process = groups[:args.max] if (hasattr(args, 'max') and args.max) else groups
 
     if hasattr(args, 'max') and args.max and len(groups) > args.max:
         print(f"{YELLOW}Processing only first {args.max} group(s) (out of {len(groups)} found){RESET}\n")
+
+    # Start tracking total time
+    total_start_time = time.time()
+    last_group_end_time = total_start_time
 
     # Process groups based on mode
     if is_delete_mode:
@@ -410,8 +449,14 @@ Examples:
         total_files_deleted = 0
         interactive = not args.force
 
-        for group in groups_to_process:
-            success, files_deleted, abort = delete_video_group(group, interactive=interactive, dry_run=False)
+        for idx, group in enumerate(groups_to_process, 1):
+            success, files_deleted, abort = delete_video_group(
+                group,
+                interactive=interactive,
+                dry_run=False,
+                group_start_time=last_group_end_time if idx > 1 else None
+            )
+            last_group_end_time = time.time()
             if abort:
                 print(f"\n{RED}Deletion aborted by user.{RESET}")
                 break
@@ -421,6 +466,8 @@ Examples:
 
         # Summary
         print(f"\n{CYAN}{'='*60}{RESET}")
+        total_elapsed = time.time() - total_start_time
+        print(f"{MAGENTA}⏱ Total elapsed time: {format_elapsed_time(total_elapsed)}{RESET}")
         print(f"{GREEN}Deleted {total_files_deleted} file(s) from {success_count}/{len(groups_to_process)} video group(s).{RESET}")
     else:
         # Check or Run mode
@@ -428,11 +475,21 @@ Examples:
         for idx, group in enumerate(groups_to_process, 1):
             output_file = create_output_filename(group[0], args.output_dir if args.command == 'run' else '.')
 
-            if join_videos(group, output_file, dry_run=is_check_mode, group_num=idx, total_groups=len(groups_to_process)):
+            if join_videos(
+                group,
+                output_file,
+                dry_run=is_check_mode,
+                group_num=idx,
+                total_groups=len(groups_to_process),
+                group_start_time=last_group_end_time if idx > 1 else None
+            ):
                 success_count += 1
+            last_group_end_time = time.time()
 
         # Summary
         print(f"\n{CYAN}{'='*60}{RESET}")
+        total_elapsed = time.time() - total_start_time
+        print(f"{MAGENTA}⏱ Total elapsed time: {format_elapsed_time(total_elapsed)}{RESET}")
         if is_check_mode:
             print(f"{BLUE}Check complete. Found {len(groups)} split video group(s) to process.{RESET}")
         else:
