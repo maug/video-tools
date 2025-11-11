@@ -186,12 +186,8 @@ def create_output_filename(first_video, output_dir='.'):
     output_name = f"{base_name}_merged_{dt.strftime('%Y%m%d_%H%M%S')}.MP4"
     return os.path.join(output_dir, output_name)
 
-def move_video_group(group, dest_dir, group_start_time=None, group_num=None, total_groups=None):
+def move_video_group(group, dest_dir, group_num=None, total_groups=None):
     """Move all videos and SRT files in a group to destination directory"""
-
-    if group_start_time is not None:
-        elapsed = time.time() - group_start_time
-        print(f"\n{MAGENTA}⏱ Elapsed time: {format_elapsed_time(elapsed)}{RESET}")
 
     group_label = f"Group {group_num}/{total_groups}" if group_num and total_groups else "group"
     print(f"\n{BLUE}Moving {group_label}:{RESET}")
@@ -235,12 +231,8 @@ def move_video_group(group, dest_dir, group_start_time=None, group_num=None, tot
 
     return moved_count == len(group), moved_count
 
-def delete_video_group(group, interactive=True, dry_run=False, group_start_time=None):
+def delete_video_group(group, interactive=True, dry_run=False):
     """Delete all videos in a group"""
-
-    if group_start_time is not None:
-        elapsed = time.time() - group_start_time
-        print(f"\n{MAGENTA}⏱ Elapsed time: {format_elapsed_time(elapsed)}{RESET}")
 
     print(f"\n{BLUE}{'[DRY RUN] ' if dry_run else ''}Deleting group:{RESET}")
     total_size = sum(v['size'] for v in group)
@@ -286,12 +278,8 @@ def delete_video_group(group, interactive=True, dry_run=False, group_start_time=
 
     return deleted_count == len(group), deleted_count, False
 
-def join_videos(group, output_file, dry_run=False, group_num=None, total_groups=None, group_start_time=None):
+def join_videos(group, output_file, dry_run=False, group_num=None, total_groups=None):
     """Join videos using ffmpeg concat demuxer"""
-
-    if group_start_time is not None:
-        elapsed = time.time() - group_start_time
-        print(f"\n{MAGENTA}⏱ Elapsed time: {format_elapsed_time(elapsed)}{RESET}")
 
     group_label = f"Group {group_num}/{total_groups}" if group_num and total_groups else "group"
     print(f"\n{BLUE}{'[DRY RUN] ' if dry_run else ''}Processing {group_label}:{RESET}")
@@ -531,7 +519,6 @@ Examples:
 
     # Start tracking total time
     total_start_time = time.time()
-    last_group_end_time = total_start_time
 
     # Process groups based on mode
     if is_move_mode:
@@ -543,11 +530,9 @@ Examples:
             success, files_moved = move_video_group(
                 group,
                 dest_dir,
-                group_start_time=last_group_end_time if idx > 1 else None,
                 group_num=idx,
                 total_groups=len(groups_to_process)
             )
-            last_group_end_time = time.time()
             if success:
                 success_count += 1
             total_files_moved += files_moved
@@ -567,10 +552,8 @@ Examples:
             success, files_deleted, abort = delete_video_group(
                 group,
                 interactive=interactive,
-                dry_run=False,
-                group_start_time=last_group_end_time if idx > 1 else None
+                dry_run=False
             )
-            last_group_end_time = time.time()
             if abort:
                 print(f"\n{RED}Deletion aborted by user.{RESET}")
                 break
@@ -594,11 +577,9 @@ Examples:
                 output_file,
                 dry_run=is_check_mode,
                 group_num=idx,
-                total_groups=len(groups_to_process),
-                group_start_time=last_group_end_time if idx > 1 else None
+                total_groups=len(groups_to_process)
             ):
                 success_count += 1
-            last_group_end_time = time.time()
 
         # Summary
         print(f"\n{CYAN}{'='*60}{RESET}")
