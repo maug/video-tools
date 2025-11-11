@@ -71,12 +71,16 @@ def find_video_groups(directory='.', size_threshold=3.0, time_threshold=60):
     # Get all MP4 files with metadata
     for filename in os.listdir(directory):
         if filename.upper().endswith(('.MP4', '.MOV')):
+            # Skip already merged files to prevent re-merging
+            if '_merged_' in filename:
+                continue
+
             filepath = os.path.join(directory, filename)
             try:
                 size = os.path.getsize(filepath)
                 creation_time = get_video_creation_time(filepath)
                 duration = get_video_duration(filepath)
-                
+
                 mp4_files.append({
                     'filename': filename,
                     'filepath': filepath,
