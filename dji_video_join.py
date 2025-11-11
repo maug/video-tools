@@ -278,7 +278,7 @@ def delete_video_group(group, interactive=True, dry_run=False):
 
     return deleted_count == len(group), deleted_count, False
 
-def join_videos(group, output_file, dry_run=False, group_num=None, total_groups=None):
+def join_videos(group, output_file, dry_run=False, group_num=None, total_groups=None, delete_after=False):
     """Join videos using ffmpeg concat demuxer"""
 
     group_label = f"Group {group_num}/{total_groups}" if group_num and total_groups else "group"
@@ -360,6 +360,31 @@ def join_videos(group, output_file, dry_run=False, group_num=None, total_groups=
                 except Exception as e:
                     print(f"{YELLOW}⚠ Could not copy SRT file: {e}{RESET}")
 
+            # Delete partial files if requested
+            if delete_after:
+                print(f"\n{YELLOW}Deleting partial files...{RESET}")
+                deleted_count = 0
+                for video in group:
+                    try:
+                        # Delete video file
+                        os.remove(video['filepath'])
+                        print(f"  {GREEN}✓ Deleted:{RESET} {video['filename']}")
+                        deleted_count += 1
+
+                        # Delete SRT file if it exists
+                        srt_path = os.path.splitext(video['filepath'])[0] + '.SRT'
+                        if not os.path.exists(srt_path):
+                            srt_path = os.path.splitext(video['filepath'])[0] + '.srt'
+
+                        if os.path.exists(srt_path):
+                            os.remove(srt_path)
+                            print(f"  {GREEN}✓ Deleted SRT:{RESET} {os.path.basename(srt_path)}")
+
+                    except Exception as e:
+                        print(f"  {RED}✗ Error deleting {video['filename']}: {e}{RESET}")
+
+                print(f"{GREEN}✓ Deleted {deleted_count}/{len(group)} partial file(s){RESET}")
+
             return True
         else:
             print(f"{RED}✗ Error joining videos:{RESET}")
@@ -382,6 +407,7 @@ Examples:
   %(prog)s run                             # Process all found videos
   %(prog)s run ./my/videos --max 2         # Process first 2 groups in directory
   %(prog)s run --output-dir ./joined       # Save to specific directory
+  %(prog)s run --delete                    # Merge videos and delete partial files
   %(prog)s delete ./my/videos --max 2      # Delete parts of first 2 video groups
   %(prog)s move ./source ./dest            # Move unmerged groups to destination
   %(prog)s move ./source ./dest --max 5    # Move first 5 unmerged groups
@@ -410,6 +436,8 @@ Examples:
                            help='Maximum number of video groups to process')
     run_parser.add_argument('--output-dir', default=None,
                            help='Output directory for joined videos (default: source directory)')
+    run_parser.add_argument('--delete', action='store_true',
+                           help='Delete partial files after successful merge')
     run_parser.add_argument('--size-threshold', type=float, default=3.0, metavar='GB',
                            help='Size threshold in GB for detecting split files (default: 3.0)')
     run_parser.add_argument('--time-threshold', type=int, default=60, metavar='SECONDS',
@@ -569,6 +597,7 @@ Examples:
     else:
         # Check or Run mode
         success_count = 0
+        delete_after = hasattr(args, 'delete') and args.delete
         for idx, group in enumerate(groups_to_process, 1):
             output_file = create_output_filename(group[0], args.output_dir if args.command == 'run' else '.')
 
@@ -577,7 +606,8 @@ Examples:
                 output_file,
                 dry_run=is_check_mode,
                 group_num=idx,
-                total_groups=len(groups_to_process)
+                total_groups=len(groups_to_process),
+                delete_after=delete_after
             ):
                 success_count += 1
 
