@@ -4,8 +4,7 @@ import os
 import argparse
 import subprocess
 import shutil
-from pathlib import Path
-from datetime import datetime, timedelta
+from datetime import datetime
 
 # ANSI color codes
 GREEN = '\033[92m'
@@ -33,7 +32,7 @@ def get_video_duration(filepath):
             filepath
         ], capture_output=True, text=True, check=True)
         return float(result.stdout.strip())
-    except:
+    except Exception:
         return 0
 
 def get_video_creation_time(filepath):
@@ -51,7 +50,7 @@ def get_video_creation_time(filepath):
             # Parse ISO format datetime and convert to naive (remove timezone info)
             dt = datetime.fromisoformat(creation_str.replace('Z', '+00:00'))
             return dt.replace(tzinfo=None)
-    except:
+    except Exception:
         pass
 
     # Fallback to file modification time (already naive)
@@ -60,14 +59,14 @@ def get_video_creation_time(filepath):
 def find_video_groups(directory='.', size_threshold=3.0, time_threshold=60):
     """
     Find groups of video files that are likely parts of one recording.
-    
+
     Args:
         directory: Directory to scan
         size_threshold: Size in GB - files around this size are considered "split files"
         time_threshold: Max seconds between videos to consider them part of same recording
     """
     mp4_files = []
-    
+
     # Get all MP4 files with metadata
     for filename in os.listdir(directory):
         if filename.upper().endswith(('.MP4', '.MOV')):
@@ -91,23 +90,23 @@ def find_video_groups(directory='.', size_threshold=3.0, time_threshold=60):
                 })
             except Exception as e:
                 print(f"{RED}Warning: Could not process {filename}: {e}{RESET}")
-    
+
     # Sort by creation time
     mp4_files.sort(key=lambda x: x['creation_time'])
-    
+
     if not mp4_files:
         return []
-    
+
     print(f"\n{CYAN}Analysis:{RESET}")
     print(f"  Found {len(mp4_files)} video file(s)")
-    
+
     # Determine if files look like they're split (many files around same size)
     large_files = [f for f in mp4_files if f['size_gb'] >= size_threshold - 0.5]
-    
+
     if large_files:
         avg_size = sum(f['size_gb'] for f in large_files) / len(large_files)
         print(f"  {len(large_files)} file(s) around {avg_size:.1f}GB (likely split files)")
-    
+
     # Group files that are close in time and similar in size
     groups = []
     current_group = []
@@ -157,16 +156,16 @@ def find_video_groups(directory='.', size_threshold=3.0, time_threshold=60):
     # Don't forget the last group
     if len(current_group) > 1:
         groups.append(current_group)
-    
+
     return groups
 
 def create_output_filename(first_video, output_dir='.'):
     """Create output filename based on first video's creation time"""
     dt = first_video['creation_time']
-    
+
     # Extract base name without extension
     base_name = os.path.splitext(first_video['filename'])[0]
-    
+
     # Create filename: BASENAME_merged_YYYYMMDD_HHMMSS.MP4
     output_name = f"{base_name}_merged_{dt.strftime('%Y%m%d_%H%M%S')}.MP4"
     return os.path.join(output_dir, output_name)
@@ -244,7 +243,7 @@ def join_videos(group, output_file, dry_run=False, group_num=None, total_groups=
     if os.path.exists(output_file):
         print(f"{YELLOW}⚠ Output file already exists, skipping:{RESET} {os.path.basename(output_file)}")
         return True
-    
+
     # Create concat file list
     concat_file = 'concat_list.txt'
     try:
@@ -269,7 +268,7 @@ def join_videos(group, output_file, dry_run=False, group_num=None, total_groups=
             '-y',  # Overwrite output file if exists
             output_file
         ], capture_output=True, text=True)
-        
+
         if result.returncode == 0:
             # Set file timestamp to match first video
             first_video_stat = os.stat(group[0]['filepath'])
@@ -300,7 +299,7 @@ def join_videos(group, output_file, dry_run=False, group_num=None, total_groups=
             print(f"{RED}✗ Error joining videos:{RESET}")
             print(result.stderr)
             return False
-            
+
     finally:
         # Cleanup concat file
         if os.path.exists(concat_file):
