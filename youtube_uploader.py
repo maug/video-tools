@@ -185,6 +185,9 @@ class UploadManager:
             attempt += 1
 
             try:
+                # Refresh upload record from database to get latest resume state
+                upload_record = self.db.get_upload(file_path)
+
                 # Check if we can resume
                 existing_session_uri = upload_record.get('upload_session_uri')
                 bytes_uploaded = upload_record.get('bytes_uploaded', 0)
@@ -236,9 +239,12 @@ class UploadManager:
 
                 if attempt < max_attempts:
                     print(f"Retrying... (attempt {attempt + 1}/{max_attempts})")
-                    # Clear session URI to restart upload
-                    upload_record['upload_session_uri'] = None
-                    upload_record['bytes_uploaded'] = 0
+                    # Clear session URI in database to restart upload fresh
+                    self.db.add_or_update_upload(
+                        file_path,
+                        upload_session_uri=None,
+                        bytes_uploaded=0
+                    )
                 else:
                     # Mark as failed
                     self.db.mark_failed(file_path, error_msg)
