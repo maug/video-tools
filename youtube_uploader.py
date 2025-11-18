@@ -320,8 +320,13 @@ class UploadManager:
 
 def list_videos(args):
     """List all videos with their upload status."""
+    # Determine database path - if using default, place it in the video directory
+    db_path = args.database
+    if args.database == 'upload_state.db':
+        db_path = os.path.join(args.directory, 'upload_state.db')
+
     # Initialize database
-    db = UploadDatabase(args.database)
+    db = UploadDatabase(db_path)
 
     # Get all uploads
     uploads = db.get_all_uploads()
@@ -402,12 +407,17 @@ def upload_videos(args):
         print("Error: Rate limit must be positive")
         sys.exit(1)
 
+    # Determine database path - if using default, place it in the video directory
+    db_path = args.database
+    if args.database == 'upload_state.db':
+        db_path = os.path.join(args.directory, 'upload_state.db')
+
     # Create upload manager and run
     manager = UploadManager(
         directory=args.directory,
         credentials_path=args.credentials,
         rate_limit_mb=args.rate_limit,
-        db_path=args.database,
+        db_path=db_path,
         use_1password=args.use_1password,
         onepassword_item=args.onepassword_item
     )
