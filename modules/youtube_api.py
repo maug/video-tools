@@ -226,6 +226,10 @@ class YouTubeUploader:
                         pbar.update(progress_delta)
                         last_progress = current_progress
 
+                        # Apply rate limiting after chunk upload
+                        if self.throttler and progress_delta > 0:
+                            self.throttler.consume(progress_delta)
+
                         # Call external progress callback
                         if progress_callback:
                             progress_callback(current_progress, file_size)
